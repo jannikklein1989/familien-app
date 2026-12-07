@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp, useTable } from '../lib/app'
 import { addDays, daysBetween, iso, parse, relDay, shortDate, today } from '../lib/dates'
 import { APPLIANCES, normalizeAppliance } from '../lib/quick'
-import { fetchIdeas, importRecipe, toDraft, type MealIdea, type RecipeDraft } from '../lib/recipeImport'
+import { estimateNutrition, fetchIdeas, fillWeek, ideaToRecipe, importRecipe, toDraft, type MealIdea, type RecipeDraft } from '../lib/recipeImport'
 import { dayLong, dayShort, mergeIngredients, planShopping, shrinkPhoto, suggestRecipes, weekDays, weekNumber, weekStart } from '../lib/mealplan'
-import type { MealPlanEntry, Recipe } from '../lib/types'
+import { FAMILY_LABEL, FAMILY_PORTIONS, SOURCE_LABEL, avgKcal, kcalLabel, macroLabel, perPortion, productToItem } from '../lib/nutrition'
+import { STORES, type MealPlanEntry, type NutritionItem, type Product, type Recipe, type Store } from '../lib/types'
+import { BarcodeScanner, ProductLookup } from '../components/Scanner'
 import { Icon } from '../components/Icon'
 import { Card, Empty, Field, IconChip, PageHeader, PersonPicker, PrimaryButton, Sheet, inputCls } from '../components/ui'
 
@@ -14,7 +16,8 @@ type View =
   | { kind: 'detail'; id: string }
   | { kind: 'edit'; recipe: Recipe | null }
   | { kind: 'import' }
-  | { kind: 'pick'; day: string }
+  | { kind: 'pick'; day: string; replace?: string } // replace = Plan-Eintrag, der getauscht wird
+  | { kind: 'wishDay'; recipeId: string }
   | { kind: 'shop'; days: string[] }
   | { kind: 'suggest' }
   | null
@@ -53,9 +56,15 @@ export default function Essen() {
     flash(`${byId(recipeId)?.title ?? 'Gericht'} für ${relDay(day) === 'heute' ? 'heute' : `${dayLong(day)}, ${shortDate(day)}`} geplant`)
   }
 
+  const swap = async (entryId: string, recipeId: string) => {
+    await plan.update(entryId, { recipe_id: recipeId, on_list: false, source: 'manual' })
+    flash(`Getauscht: ${byId(recipeId)?.title ?? 'Gericht'}`)
+  }
+
   const detail = view?.kind === 'detail' ? byId(view.id) : undefined
   const title = !view ? '' : view.kind === 'detail' ? (detail?.title ?? '') : view.kind === 'edit' ? (view.recipe ? 'Gericht bearbeiten' : 'Neues Gericht')
-    : view.kind === 'import' ? 'Rezept importieren' : view.kind === 'pick' ? `${dayLong(view.day)}, ${shortDate(view.day)}`
+    : view.kind === 'import' ? 'Rezept importieren' : view.kind === 'pick' ? `${view.replace ? 'Tauschen · ' : ''}${dayLong(view.day)}, ${shortDate(view.day)}`
+    : view.kind === 'wishDay' ? `${byId(view.recipeId)?.title ?? 'Wunsch'} einplanen`
     : view.kind === 'shop' ? 'Einkaufsliste für die Woche' : 'Was kochen wir heute?'
 
   return (
@@ -76,8 +85,8 @@ export default function Essen() {
       {toast && <div role="status" className="mt-3 text-center text-green font-semibold">✓ {toast}</div>}
 
       {tab === 'week'
-        ? <WeekView recipes={api.rows} plan={plan} photo={photo} onOpen={(id) => setView({ kind: 'detail', id })}
-            onPick={(day) => setView({ kind: 'pick', day })} onShop={(days) => setView({ kind: 'shop', days })} onSuggest={() => setView({ kind: 'suggest' })} />
+        ? <WeekView recipes={api.rows} plan={plan} api={api} photo={photo} onOpen={(id) => setView({ kind: 'detail', id })} flash={flash}
+            onPick={(day, replace) => setView({ kind: 'pick', day, replace })} onWish={(recipeId) => setView({ kind: 'wishDay', recipeId })} onShop={(days) => setView({ kind: 'shop', days })} onSuggest={() => setView({ kind: 'suggest' })} />
         : <Library recipes={api.rows} api={api} photo={photo} onOpen={(id) => setView({ kind: 'detail', id })} onImport={() => setView({ kind: 'import' })} />}
 
       <Sheet open={!!view && !(view.kind === 'detail' && !detail)} onClose={close} title={title}>
@@ -90,7 +99,9 @@ export default function Essen() {
             onClose={() => (view.recipe ? setView({ kind: 'detail', id: view.recipe.id }) : close())} onDeleted={close} />
         )}
         {view?.kind === 'import' && <ImportFlow api={api} onDone={(t) => { close(); setTab('lib'); flash(`„${t}“ gespeichert`) }} />}
-        {view?.kind === 'pick' && <RecipePicker recipes={api.rows} photo={photo} onPick={async (id) => { await addToPlan(id, view.day); close() }} />}
+        {view?.kind === 'pick' && <RecipePicker recipes={api.rows} plan={plan.rows} photo={photo} replacing={view.replace ? plan.rows.find((e) => e.id === view.replace)?.recipe_id : undefined}
+          onPick={async (id) => { if (view.replace) await swap(view.replace, id); else await addToPlan(id, view.day); close() }} />}
+        {view?.kind === 'wishDay' && <DayChooser plan={plan.rows} recipes={api.rows} onPick={async (d) => { await addToPlan(view.recipeId, d); close() }} />}
         {view?.kind === 'shop' && <ShopPreview days={view.days} recipes={api.rows} plan={plan} shop={shop} onDone={(n) => { close(); flash(`${n} Zutaten auf der Einkaufsliste`) }} />}
         {view?.kind === 'suggest' && <Suggest recipes={api.rows} plan={plan.rows} api={api} photo={photo}
           onCook={async (id) => { await addToPlan(id, iso(today())); close() }} onOpen={(id) => setView({ kind: 'detail', id })} />}
@@ -101,11 +112,14 @@ export default function Essen() {
 
 /* ───────────── Wochenplan ───────────── */
 
-function WeekView({ recipes, plan, photo, onOpen, onPick, onShop, onSuggest }: {
-  recipes: Recipe[]; plan: PlanApi; photo: (r?: Recipe | null) => string | undefined
-  onOpen: (id: string) => void; onPick: (day: string) => void; onShop: (days: string[]) => void; onSuggest: () => void
+function WeekView({ recipes, plan, api, photo, onOpen, onPick, onWish, onShop, onSuggest, flash }: {
+  recipes: Recipe[]; plan: PlanApi; api: RecipeApi; photo: (r?: Recipe | null) => string | undefined
+  onOpen: (id: string) => void; onPick: (day: string, replace?: string) => void; onWish: (recipeId: string) => void
+  onShop: (days: string[]) => void; onSuggest: () => void; flash: (t: string) => void
 }) {
   const [offset, setOffset] = useState(0)
+  const [filling, setFilling] = useState(false)
+  const [fillError, setFillError] = useState<string | null>(null)
   const start = addDays(weekStart(today()), offset * 7)
   const days = weekDays(start)
   const todayIso = iso(today())
@@ -113,6 +127,27 @@ function WeekView({ recipes, plan, photo, onOpen, onPick, onShop, onSuggest }: {
   // Offene Gerichte ab heute (vergangene Tage zählen nicht mehr für den Einkauf)
   const open = entries.filter((e) => !e.on_list && e.day >= todayIso && recipes.find((r) => r.id === e.recipe_id))
   const end = addDays(start, 6)
+  const empty = days.filter((d) => d >= todayIso && !entries.some((e) => e.day === d))
+  const plannedRecipes = entries.map((e) => recipes.find((r) => r.id === e.recipe_id)).filter((r): r is Recipe => !!r)
+  const avg = avgKcal(plannedRecipes)
+  const wishes = recipes.filter((r) => r.is_wish && !entries.some((e) => e.recipe_id === r.id))
+
+  const fill = async () => {
+    setFilling(true); setFillError(null)
+    try {
+      const res = await fillWeek({ days: empty, recipes, plan: plan.rows })
+      let added = 0, created = 0
+      for (const d of res) {
+        let id = d.recipe_id
+        if (!id && d.new_recipe) { id = (await api.insert(ideaToRecipe(d.new_recipe))).id; created++ }
+        if (!id) continue
+        await plan.insert({ day: d.day, recipe_id: id, on_list: false, source: 'ai' })
+        added++
+      }
+      flash(added ? `${added} ${added === 1 ? 'Tag' : 'Tage'} aufgefüllt${created ? `, ${created} neue ${created === 1 ? 'Idee' : 'Ideen'} in der Sammlung` : ''}` : 'Nichts Passendes gefunden')
+    } catch (e) { setFillError(e instanceof Error ? e.message : 'Hat nicht geklappt.') }
+    finally { setFilling(false) }
+  }
 
   return (
     <div className="mt-4 flex flex-col gap-3">
@@ -129,6 +164,36 @@ function WeekView({ recipes, plan, photo, onOpen, onPick, onShop, onSuggest }: {
         <button aria-label="Nächste Woche" onClick={() => setOffset(offset + 1)} className="w-11 h-11 rounded-full bg-card border border-line flex items-center justify-center"><Icon name="chevron" size={20} /></button>
       </div>
 
+      {wishes.length > 0 && (
+        <div>
+          <div className="label mb-1.5">Wünsche · zum Einplanen antippen</div>
+          <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-1">
+            {wishes.map((r) => (
+              <button key={r.id} onClick={() => onWish(r.id)} className="min-h-10 px-3 rounded-full border border-[#D9CCFF] bg-[#F4F0FF] text-[13px] whitespace-nowrap flex items-center gap-1.5 text-ink">
+                <Icon name="plus" size={14} /> {r.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(empty.length > 0 || avg != null) && (
+        <div className="flex items-center gap-2">
+          {empty.length > 0 && (
+            <button onClick={fill} disabled={filling} className="flex-1 min-h-12 rounded-[14px] border-0 bg-green text-white text-[15px] font-semibold flex items-center justify-center gap-2 disabled:opacity-70">
+              <Icon name="sparkle" size={18} /> {filling ? 'Claude plant … (20–60 Sek.)' : `${empty.length} ${empty.length === 1 ? 'freien Tag' : 'freie Tage'} auffüllen`}
+            </button>
+          )}
+          {avg != null && (
+            <div className="shrink-0 min-h-12 px-3 rounded-[14px] bg-card border border-line flex flex-col justify-center">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-muted">Ø Portion</span>
+              <span className="font-mono text-[14px] font-bold">{avg} kcal</span>
+            </div>
+          )}
+        </div>
+      )}
+      {fillError && <p role="alert" className="m-0 text-[14px] text-alert">{fillError}</p>}
+
       <Card className="px-3.5">
         {days.map((d) => {
           const list = entries.filter((e) => e.day === d).sort((a, b) => a.created_at.localeCompare(b.created_at))
@@ -141,11 +206,14 @@ function WeekView({ recipes, plan, photo, onOpen, onPick, onShop, onSuggest }: {
                 <div className={`text-[17px] font-semibold ${isToday ? 'bg-lime text-lime-ink rounded-full w-8 h-8 mx-auto flex items-center justify-center' : ''}`}>{parse(d).getDate()}</div>
               </div>
               <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-                {list.map((e) => <PlanEntry key={e.id} e={e} r={recipes.find((x) => x.id === e.recipe_id)} photo={photo} plan={plan} onOpen={onOpen} />)}
-                <button onClick={() => onPick(d)} aria-label={`Gericht für ${dayLong(d)} wählen`}
-                  className={`min-h-11 rounded-[12px] border border-dashed border-line bg-transparent text-[14px] text-muted flex items-center gap-1.5 px-3 ${list.length ? 'self-start' : ''}`}>
-                  <Icon name="plus" size={16} /> {list.length ? 'Noch eins' : 'Gericht wählen'}
-                </button>
+                {list.map((e) => <PlanEntry key={e.id} e={e} r={recipes.find((x) => x.id === e.recipe_id)} photo={photo} plan={plan} onOpen={onOpen} onSwap={() => onPick(d, e.id)} />)}
+                {/* Ein Gericht pro Tag ist der Normalfall: belegte Tage werden getauscht, nicht ergänzt */}
+                {list.length === 0 && (
+                  <button onClick={() => onPick(d)} aria-label={`Gericht für ${dayLong(d)} wählen`}
+                    className="min-h-11 rounded-[12px] border border-dashed border-line bg-transparent text-[14px] text-muted flex items-center gap-1.5 px-3">
+                    <Icon name="plus" size={16} /> Gericht wählen
+                  </button>
+                )}
               </div>
             </div>
           )
@@ -162,7 +230,7 @@ function WeekView({ recipes, plan, photo, onOpen, onPick, onShop, onSuggest }: {
   )
 }
 
-function PlanEntry({ e, r, photo, plan, onOpen }: { e: MealPlanEntry; r?: Recipe; photo: (r?: Recipe | null) => string | undefined; plan: PlanApi; onOpen: (id: string) => void }) {
+function PlanEntry({ e, r, photo, plan, onOpen, onSwap }: { e: MealPlanEntry; r?: Recipe; photo: (r?: Recipe | null) => string | undefined; plan: PlanApi; onOpen: (id: string) => void; onSwap: () => void }) {
   if (!r) return null
   return (
     <div className="flex items-center gap-2.5">
@@ -170,9 +238,10 @@ function PlanEntry({ e, r, photo, plan, onOpen }: { e: MealPlanEntry; r?: Recipe
         <Thumb url={photo(r)} size={44} wish={r.is_wish} />
         <div className="min-w-0">
           <div className="text-[16px] font-semibold truncate">{r.title}</div>
-          <div className="text-[12px] text-muted truncate">{[r.appliances?.join(', '), e.on_list ? '✓ auf der Liste' : ''].filter(Boolean).join(' · ')}</div>
+          <div className="text-[12px] text-muted truncate">{[kcalLabel(r), e.source === 'ai' ? '✨ Vorschlag' : '', e.on_list ? '✓ auf der Liste' : ''].filter(Boolean).join(' · ')}</div>
         </div>
       </button>
+      <button aria-label={`${r.title} tauschen`} onClick={onSwap} className="w-10 h-10 shrink-0 rounded-full bg-transparent border-0 text-green flex items-center justify-center"><Icon name="swap" size={18} /></button>
       <button aria-label={`${r.title} aus dem Plan nehmen`} onClick={() => plan.remove(e.id)} className="w-10 h-10 shrink-0 rounded-full bg-transparent border-0 text-muted flex items-center justify-center"><Icon name="close" size={18} /></button>
     </div>
   )
@@ -183,15 +252,33 @@ function Thumb({ url, size, wish }: { url?: string; size: number; wish?: boolean
   return <IconChip name="bowl" color={wish ? 'violet' : 'coral'} size={size} />
 }
 
-function RecipePicker({ recipes, photo, onPick }: { recipes: Recipe[]; photo: (r?: Recipe | null) => string | undefined; onPick: (id: string) => void }) {
+function RecipePicker({ recipes, plan, photo, onPick, replacing }: {
+  recipes: Recipe[]; plan: MealPlanEntry[]; photo: (r?: Recipe | null) => string | undefined; onPick: (id: string) => void; replacing?: string
+}) {
   const [q, setQ] = useState('')
   const [dev, setDev] = useState<string | null>(null)
+  const [seen, setSeen] = useState<string[]>([])
   const devices = usedAppliances(recipes)
   const list = recipes
+    .filter((r) => r.id !== replacing)
     .filter((r) => (!dev || r.appliances?.includes(dev)) && r.title.toLowerCase().includes(q.trim().toLowerCase()))
-    .sort((a, b) => Number(b.is_favorite) - Number(a.is_favorite) || a.title.localeCompare(b.title, 'de'))
+    .sort((a, b) => Number(b.is_wish) - Number(a.is_wish) || Number(b.is_favorite) - Number(a.is_favorite) || a.title.localeCompare(b.title, 'de'))
+  // Schnell tauschen: ein Vorschlag aus der Sammlung (lange nicht gegessen, nicht schon diese Woche)
+  const tip = useMemo(() => suggestRecipes(recipes, plan, { count: 1, exclude: [...(replacing ? [replacing] : []), ...seen] })[0], [recipes, plan, replacing, seen])
   return (
     <div className="flex flex-col gap-3">
+      {replacing && tip && (
+        <Card className="p-3 flex items-center gap-3 !bg-[#F4FBDF] !border-lime">
+          <Thumb url={photo(tip)} size={48} wish={tip.is_wish} />
+          <span className="flex-1 min-w-0">
+            <span className="block label !text-[10px]">Vorschlag</span>
+            <span className="block text-[16px] font-semibold truncate">{tip.title}</span>
+            <span className="block text-[12px] text-muted truncate">{[kcalLabel(tip), lastCookedLabel(tip)].filter(Boolean).join(' · ')}</span>
+          </span>
+          <button aria-label="Anderer Vorschlag" onClick={() => setSeen((s) => [...s, tip.id])} className="w-10 h-10 rounded-full bg-card border border-line flex items-center justify-center"><Icon name="shuffle" size={16} /></button>
+          <button onClick={() => onPick(tip.id)} className="min-h-10 px-3 rounded-[10px] border-0 bg-green text-white text-[14px] font-semibold">Nehmen</button>
+        </Card>
+      )}
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Gericht suchen" aria-label="Gericht suchen" className={inputCls} />
       {devices.length > 0 && (
         <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-1">
@@ -206,12 +293,30 @@ function RecipePicker({ recipes, photo, onPick }: { recipes: Recipe[]; photo: (r
             <Thumb url={photo(r)} size={44} wish={r.is_wish} />
             <span className="flex-1 min-w-0">
               <span className="block text-[16px] font-semibold truncate">{r.is_favorite ? '★ ' : ''}{r.title}</span>
-              <span className="block text-[12px] text-muted truncate">{[r.appliances?.join(', '), lastCookedLabel(r)].filter(Boolean).join(' · ')}</span>
+              <span className="block text-[12px] text-muted truncate">{[r.is_wish ? 'Wunsch' : '', kcalLabel(r), r.appliances?.join(', '), lastCookedLabel(r)].filter(Boolean).join(' · ')}</span>
             </span>
             <Icon name="plus" size={20} className="text-green" />
           </button>
         ))}
       </div>
+    </div>
+  )
+}
+
+/** Tag für einen Wunsch wählen: diese und nächste Woche, freie Tage hervorgehoben */
+function DayChooser({ plan, recipes, onPick }: { plan: MealPlanEntry[]; recipes: Recipe[]; onPick: (day: string) => void }) {
+  const next14 = Array.from({ length: 14 }, (_, i) => iso(addDays(today(), i)))
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {next14.map((d, i) => {
+        const taken = plan.filter((p) => p.day === d).map((p) => recipes.find((r) => r.id === p.recipe_id)?.title).filter(Boolean)
+        return (
+          <button key={d} onClick={() => onPick(d)} className={`min-h-14 rounded-[12px] border text-left px-3 py-1.5 ${taken.length ? 'bg-bg border-line' : 'bg-card border-green'}`}>
+            <span className="block text-[14px] font-semibold">{i === 0 ? 'Heute' : i === 1 ? 'Morgen' : dayLong(d)} <span className="font-mono text-[11px] text-muted">{shortDate(d)}</span></span>
+            <span className="block text-[12px] text-muted truncate">{taken.length ? taken.join(', ') : 'frei'}</span>
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -222,16 +327,19 @@ function ShopPreview({ days, recipes, plan, shop, onDone }: {
   const todayIso = iso(today())
   const entries = plan.rows.filter((e) => days.includes(e.day) && !e.on_list && e.day >= todayIso)
   const chosen = entries.map((e) => recipes.find((r) => r.id === e.recipe_id)).filter((r): r is Recipe => !!r)
-  // Beim Öffnen einmal berechnen, damit sich die Liste beim Abhaken nicht verschiebt
-  const [merged] = useState(() => mergeIngredients(chosen))
-  const [off, setOff] = useState<Set<string>>(() => new Set(merged.filter((m) => m.staple).map((m) => m.key)))
+  const [portions, setPortions] = useState(FAMILY_PORTIONS)
+  const [store, setStore] = useState<Store | null>(null)
+  // Beim Öffnen und bei geänderten Portionen berechnen (nicht bei jedem Live-Update, sonst springt die Liste)
+  const chosenKey = chosen.map((r) => r.id).join('|')
+  const merged = useMemo(() => mergeIngredients(chosen, { portions }), [chosenKey, portions]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [off, setOff] = useState<Set<string>>(() => new Set(mergeIngredients(chosen).filter((m) => m.staple).map((m) => m.key)))
   const [busy, setBusy] = useState(false)
   const withoutIngredients = chosen.filter((r) => !lines(r.ingredients).length)
 
   const go = async () => {
     setBusy(true)
     const items = merged.filter((m) => !off.has(m.key))
-    const { inserts, updates } = planShopping(items, shop.rows)
+    const { inserts, updates } = planShopping(items, shop.rows, store)
     for (const u of updates) await shop.update(u.id, u.patch)
     for (const i of inserts) await shop.insert(i)
     for (const e of entries) await plan.update(e.id, { on_list: true })
@@ -243,6 +351,17 @@ function ShopPreview({ days, recipes, plan, shop, onDone }: {
       <p className="m-0 text-[14px] text-muted">
         Für {chosen.map((r) => r.title).join(', ')}. Gleiche Zutaten sind zusammengerechnet. Nimm den Haken raus bei allem, was ihr noch daheim habt.
       </p>
+      <div className="flex items-center gap-2">
+        <span className="flex-1 text-[14px]">Für <b>{portions.toLocaleString('de-DE')}</b> Portionen <span className="text-muted">({portions === FAMILY_PORTIONS ? FAMILY_LABEL : 'angepasst'})</span></span>
+        <button type="button" aria-label="Weniger Portionen" onClick={() => setPortions(Math.max(1, portions - 0.5))} className="w-11 h-11 rounded-[12px] bg-card border border-line text-[20px]">−</button>
+        <button type="button" aria-label="Mehr Portionen" onClick={() => setPortions(portions + 0.5)} className="w-11 h-11 rounded-[12px] bg-card border border-line text-[20px]">+</button>
+      </div>
+      <div role="radiogroup" aria-label="Laden" className="grid grid-cols-3 gap-1.5">
+        {[...STORES, null].map((s) => (
+          <button type="button" role="radio" aria-checked={store === s} key={s ?? 'egal'} onClick={() => setStore(s)}
+            className={`min-h-11 rounded-[12px] border text-[14px] ${store === s ? 'bg-green text-white border-green' : 'bg-card border-line'}`}>{s ? `Alles zu ${s}` : 'Laden egal'}</button>
+        ))}
+      </div>
       {withoutIngredients.length > 0 && (
         <p className="m-0 text-[13px] text-alert">Ohne Zutatenliste: {withoutIngredients.map((r) => r.title).join(', ')}. Ergänz sie im Gericht, dann kommen sie mit.</p>
       )}
@@ -301,7 +420,7 @@ function Suggest({ recipes, plan, api, photo, onCook, onOpen }: {
             <Thumb url={photo(r)} size={56} wish={r.is_wish} />
             <span className="min-w-0">
               <span className="block text-[17px] font-semibold">{r.is_favorite ? '★ ' : ''}{r.title}</span>
-              <span className="block text-[12px] text-muted">{[r.appliances?.join(', '), lastCookedLabel(r) || 'noch nie gekocht'].filter(Boolean).join(' · ')}</span>
+              <span className="block text-[12px] text-muted">{[kcalLabel(r), r.appliances?.join(', '), lastCookedLabel(r) || 'noch nie gekocht'].filter(Boolean).join(' · ')}</span>
             </span>
           </button>
           <button onClick={() => onCook(r.id)} className="min-h-11 px-3 rounded-[12px] border-0 bg-green text-white text-[14px] font-semibold shrink-0">Heute</button>
@@ -337,11 +456,8 @@ function Ideas({ recipes, appliance, api, onOpen, onCook }: { recipes: Recipe[];
     finally { setBusy(false) }
   }
   const save = async (i: MealIdea) => {
-    await api.insert({ title: i.title, ingredients: i.ingredients.join('\n') || null, steps: i.steps.join('\n') || null, servings: i.servings, appliances: i.appliances, notes: i.teaser || null, is_wish: true, is_favorite: false, wished_by: null })
-    // ID des neuen Rezepts über den Titel finden (insert liefert keine ID zurück)
-    const rows = await backend.list('recipes')
-    const id = rows.filter((r) => r.title === i.title).sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.id
-    if (id) setSaved((s) => ({ ...s, [i.title]: id }))
+    const { id } = await api.insert(ideaToRecipe(i, { is_wish: true }))
+    setSaved((s) => ({ ...s, [i.title]: id }))
     return id
   }
 
@@ -360,7 +476,7 @@ function Ideas({ recipes, appliance, api, onOpen, onCook }: { recipes: Recipe[];
           <Card key={i.title} className="p-3.5">
             <button onClick={() => setOpen(open === i.title ? null : i.title)} aria-expanded={open === i.title} className="w-full bg-transparent border-0 p-0 text-left text-ink">
               <div className="text-[17px] font-semibold">{i.title}</div>
-              <div className="text-[13px] text-muted">{[i.appliances.join(', '), i.minutes ? `${i.minutes} Min.` : ''].filter(Boolean).join(' · ')}</div>
+              <div className="text-[13px] text-muted">{[i.appliances.join(', '), i.minutes ? `${i.minutes} Min.` : '', i.nutrition?.kcal ? `≈ ${Math.round(i.nutrition.kcal)} kcal` : ''].filter(Boolean).join(' · ')}</div>
               {i.teaser && <div className="mt-1 text-[14px]">{i.teaser}</div>}
             </button>
             {open === i.title && (
@@ -431,7 +547,7 @@ function Library({ recipes, api, photo, onOpen, onImport }: { recipes: Recipe[];
                 : <div className={`w-full aspect-[4/3] flex items-center justify-center ${r.is_wish ? 'bg-[#EEE8FF] text-[#8E6BFF]' : 'bg-[#FFEDE7] text-[#FF6B4A]'}`}><Icon name="bowl" size={36} /></div>}
               <div className="p-2.5">
                 <div className="text-[15px] font-semibold leading-snug line-clamp-2">{r.title}</div>
-                <div className="text-[11px] text-muted mt-0.5 truncate">{[r.is_wish ? 'Wunsch' : '', r.appliances?.[0]].filter(Boolean).join(' · ') || '\u00a0'}</div>
+                <div className="text-[11px] text-muted mt-0.5 truncate">{[r.is_wish ? 'Wunsch' : '', kcalLabel(r), r.appliances?.[0]].filter(Boolean).join(' · ') || '\u00a0'}</div>
               </div>
             </button>
             <button aria-label={r.is_favorite ? `${r.title}: kein Favorit mehr` : `${r.title} als Favorit markieren`} aria-pressed={r.is_favorite}
@@ -519,6 +635,8 @@ function RecipeDetail({ r, api, photoUrl, onPlan, onEdit, flash }: {
         </div>
       )}
 
+      <NutritionBox r={r} api={api} />
+
       {ing.length > 0 && (
         <section>
           <h3 className="label m-0 mb-1.5">Zutaten</h3>
@@ -546,6 +664,122 @@ function RecipeDetail({ r, api, photoUrl, onPlan, onEdit, flash }: {
           className={`min-h-11 px-4 rounded-[12px] border text-[14px] flex items-center gap-1.5 ${r.is_favorite ? 'bg-lime border-lime text-lime-ink' : 'bg-card border-line'}`}><Icon name="star" size={16} /> Favorit</button>
         {r.url && <a href={r.url} target="_blank" rel="noreferrer" className="min-h-11 px-4 rounded-[12px] border border-line text-[14px] text-ink no-underline flex items-center gap-1.5"><Icon name="link" size={16} /> Original</a>}
       </div>
+    </div>
+  )
+}
+
+/* ───────────── Kalorien & Makros ───────────── */
+
+function NutritionBox({ r, api }: { r: Recipe; api: RecipeApi }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [calc, setCalc] = useState(false)
+  const has = r.kcal != null && r.kcal > 0
+
+  const estimate = async () => {
+    setBusy(true); setError(null)
+    try { await api.update(r.id, await estimateNutrition(r)) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Schätzung hat nicht geklappt.') }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <section>
+      <h3 className="label m-0 mb-1.5">Pro Portion</h3>
+      <Card className="p-3.5 flex flex-col gap-2.5">
+        {has ? (
+          <>
+            <div className="flex items-baseline gap-2">
+              <Icon name="flame" size={18} className="text-[#FF6B4A] self-center" />
+              <span className="font-mono text-[24px] font-bold">{kcalLabel(r)}</span>
+            </div>
+            {macroLabel(r) && <div className="text-[14px]">{macroLabel(r)}</div>}
+            <div className="text-[12px] text-muted">{SOURCE_LABEL[r.nutrition_source ?? 'manual']}{r.servings ? ` · Rezept für ${r.servings} Portionen` : ''}</div>
+          </>
+        ) : <p className="m-0 text-[14px] text-muted">Noch keine Kalorien. Lass Claude schätzen oder scann die Zutaten für genaue Werte.</p>}
+        {error && <p role="alert" className="m-0 text-[13px] text-alert">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          {r.nutrition_source !== 'scan' && r.nutrition_source !== 'manual' && (
+            <button onClick={estimate} disabled={busy} className="min-h-10 px-3 rounded-[10px] border border-line bg-card text-[13px] flex items-center gap-1.5">
+              <Icon name="sparkle" size={15} /> {busy ? 'Claude rechnet …' : has ? 'Neu schätzen' : 'Mit KI schätzen'}
+            </button>
+          )}
+          <button onClick={() => setCalc(!calc)} aria-expanded={calc} className="min-h-10 px-3 rounded-[10px] border border-line bg-card text-[13px] flex items-center gap-1.5">
+            <Icon name="barcode" size={15} /> Genau mit Scanner
+          </button>
+        </div>
+        {calc && <NutritionCalc r={r} api={api} />}
+      </Card>
+    </section>
+  )
+}
+
+/** Zutaten scannen oder aus gespeicherten Produkten wählen, Gramm eintragen, Werte pro Portion übernehmen */
+function NutritionCalc({ r, api }: { r: Recipe; api: RecipeApi }) {
+  const products = useTable('products')
+  const items: NutritionItem[] = r.nutrition_items ?? []
+  const [scan, setScan] = useState<'camera' | string | null>(null)
+  const [pending, setPending] = useState<Product | null>(null) // Produkt gewählt, Gramm fehlen
+  const [grams, setGrams] = useState('')
+  const [pick, setPick] = useState(false)
+  const [servings, setServings] = useState(r.servings ? String(r.servings) : '')
+  const sv = Number(servings) > 0 ? Number(servings) : null
+  const result = perPortion(items, sv)
+
+  const saveItems = (next: NutritionItem[]) => api.update(r.id, { nutrition_items: next })
+  const addPending = async () => {
+    const g = Number(grams.replace(',', '.'))
+    if (!pending || !(g > 0)) return
+    await saveItems([...items, productToItem(pending, g)])
+    setPending(null); setGrams('')
+  }
+  const apply = () => api.update(r.id, { ...result, servings: sv ?? r.servings ?? null, nutrition_source: 'scan' })
+
+  return (
+    <div className="mt-1 pt-3 border-t border-line flex flex-col gap-2.5">
+      <p className="m-0 text-[13px] text-muted">Scann die Packungen der Hauptzutaten und trag ein, wie viel ins Gericht kommt. Gewürze kannst du weglassen.</p>
+      {items.map((it, i) => (
+        <div key={i} className="flex items-center gap-2 text-[14px]">
+          <span className="flex-1 min-w-0 truncate">{it.name}</span>
+          <span className="font-mono text-[13px]">{it.grams} g</span>
+          <span className="font-mono text-[12px] text-muted w-16 text-right">{it.kcal_100 != null ? `${Math.round((it.kcal_100 * it.grams) / 100)} kcal` : '?'}</span>
+          <button aria-label={`${it.name} entfernen`} onClick={() => saveItems(items.filter((_, j) => j !== i))} className="w-9 h-9 rounded-full bg-transparent border-0 text-muted flex items-center justify-center"><Icon name="close" size={16} /></button>
+        </div>
+      ))}
+      {pending ? (
+        <form onSubmit={(e) => { e.preventDefault(); addPending() }} className="flex items-center gap-2">
+          <span className="flex-1 min-w-0 text-[14px] font-semibold truncate">{pending.name}</span>
+          <input autoFocus inputMode="decimal" value={grams} onChange={(e) => setGrams(e.target.value)} placeholder={pending.package_size ? String(pending.package_size) : 'Gramm'} aria-label="Menge in Gramm" className={`${inputCls} !w-24 text-center font-mono`} />
+          <button className="min-h-12 px-3 rounded-[12px] border-0 bg-green text-white font-semibold">OK</button>
+        </form>
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={() => setScan('camera')} className="min-h-11 rounded-[12px] border-0 bg-lime text-lime-ink text-[14px] font-semibold flex items-center justify-center gap-1.5"><Icon name="barcode" size={16} /> Zutat scannen</button>
+          <button onClick={() => setPick(!pick)} disabled={!products.rows.length} className="min-h-11 rounded-[12px] border border-line bg-card text-[14px] disabled:opacity-50">Aus Produkten</button>
+        </div>
+      )}
+      {pick && !pending && (
+        <div className="max-h-56 overflow-y-auto border border-line rounded-[12px] bg-bg">
+          {products.rows.slice().sort((a, b) => a.name.localeCompare(b.name, 'de')).map((p) => (
+            <button key={p.id} onClick={() => { setPending(p); setPick(false) }} className="w-full min-h-11 px-3 bg-transparent border-0 border-b border-line-soft text-left text-[14px] text-ink flex justify-between gap-2">
+              <span className="truncate">{p.name}</span><span className="font-mono text-[12px] text-muted shrink-0">{p.kcal_100 != null ? `${Math.round(p.kcal_100)}/100` : ''}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {items.length > 0 && (
+        <div className="flex items-center gap-2 pt-1">
+          <label className="flex items-center gap-2 text-[14px]">Portionen
+            <input inputMode="decimal" value={servings} onChange={(e) => setServings(e.target.value.replace(/[^\d.,]/g, '').replace(',', '.'))} className="w-16 min-h-11 px-2 rounded-[10px] border border-line text-center font-mono" />
+          </label>
+          <span className="flex-1 text-right font-mono text-[14px]">{result.kcal != null ? `${result.kcal} kcal` : '–'}</span>
+          <button onClick={apply} disabled={!sv || result.kcal == null} className="min-h-11 px-3 rounded-[12px] border-0 bg-green text-white text-[14px] font-semibold disabled:opacity-50">Übernehmen</button>
+        </div>
+      )}
+      {scan === 'camera' && <BarcodeScanner hint="Zutat scannen" onCode={setScan} onClose={() => setScan(null)} />}
+      <Sheet open={!!scan && scan !== 'camera'} onClose={() => setScan(null)} title="Zutat">
+        {scan && scan !== 'camera' && <ProductLookup key={scan} barcode={scan} actionLabel="Weiter: Menge eintragen" onReady={(p) => { setPending(p); setScan(null) }} />}
+      </Sheet>
     </div>
   )
 }
@@ -609,6 +843,9 @@ function RecipeForm({ initial, draft, api, onClose, onDeleted }: { initial: Reci
   const [ingredients, setIngredients] = useState(src?.ingredients ?? '')
   const [steps, setSteps] = useState(src?.steps ?? '')
   const [isWish, setIsWish] = useState(initial?.is_wish ?? false)
+  const numStr = (v?: number | null) => (v != null ? String(v).replace('.', ',') : '')
+  const [nut, setNut] = useState({ kcal: numStr(src?.kcal), protein: numStr(src?.protein), carbs: numStr(src?.carbs), fat: numStr(src?.fat) })
+  const nutChanged = nut.kcal !== numStr(src?.kcal) || nut.protein !== numStr(src?.protein) || nut.carbs !== numStr(src?.carbs) || nut.fat !== numStr(src?.fat)
 
   const options = [...APPLIANCES, ...appliances.filter((a) => !(APPLIANCES as readonly string[]).includes(a))]
   const toggle = (a: string) => setAppliances((xs) => (xs.includes(a) ? xs.filter((x) => x !== a) : [...xs, a]))
@@ -620,10 +857,17 @@ function RecipeForm({ initial, draft, api, onClose, onDeleted }: { initial: Reci
       ingredients: ingredients.trim() || null, steps: steps.trim() || null,
       servings: Number(servings) > 0 ? Math.round(Number(servings)) : null, appliances,
       ...(draft ? { notes: draft.notes ?? null } : {}),
+      ...nutritionRow(),
     }
     if (initial) await api.update(initial.id, row)
     else await api.insert({ ...row, is_favorite: false })
     onClose()
+  }
+  function nutritionRow() {
+    const toNum = (x: string) => (x.trim() === '' ? null : Number(x.replace(',', '.')))
+    const vals = { kcal: toNum(nut.kcal), protein: toNum(nut.protein), carbs: toNum(nut.carbs), fat: toNum(nut.fat) }
+    if (nutChanged) return { ...vals, nutrition_source: vals.kcal ? ('manual' as const) : null }
+    return draft ? { ...vals, nutrition_source: draft.nutrition_source ?? null } : {}
   }
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (title.trim()) save() }} className="flex flex-col gap-4">
@@ -645,6 +889,16 @@ function RecipeForm({ initial, draft, api, onClose, onDeleted }: { initial: Reci
       <div className="grid grid-cols-[1fr_2fr] gap-3">
         <Field label="Portionen"><input inputMode="numeric" value={servings} onChange={(e) => setServings(e.target.value.replace(/\D/g, ''))} className={inputCls} placeholder="–" /></Field>
         <Field label="Link (optional)"><input type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)} className={inputCls} placeholder="https://…" /></Field>
+      </div>
+      <div>
+        <span className="label">Pro Portion {src?.nutrition_source === 'ai' && !nutChanged ? '· KI-Schätzung' : ''}</span>
+        <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+          {([['kcal', 'kcal'], ['protein', 'Eiweiß g'], ['carbs', 'KH g'], ['fat', 'Fett g']] as const).map(([k, l]) => (
+            <label key={k} className="flex flex-col gap-1 text-[11px] font-mono uppercase text-muted">{l}
+              <input inputMode="decimal" value={nut[k]} onChange={(e) => setNut({ ...nut, [k]: e.target.value.replace(/[^\d.,]/g, '') })} className={`${inputCls} !px-2 text-center font-mono`} placeholder="–" />
+            </label>
+          ))}
+        </div>
       </div>
       <label className="flex items-center gap-3 min-h-11"><input type="checkbox" checked={isWish} onChange={(e) => setIsWish(e.target.checked)} className="w-5 h-5 accent-green" /> Noch nie gekocht, steht auf der Wunschliste</label>
       {isWish && <Field group label="Wer wünscht es sich?"><PersonPicker value={by} onChange={setBy} /></Field>}

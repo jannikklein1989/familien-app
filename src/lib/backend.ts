@@ -4,7 +4,8 @@ import type { Profile, TableName, Tables } from './types'
 export interface Backend {
   mode: 'supabase' | 'demo'
   list<T extends TableName>(table: T): Promise<Tables[T][]>
-  insert<T extends TableName>(table: T, row: Partial<Tables[T]>): Promise<void>
+  /** Gibt die gespeicherte Zeile (mit id) zurück */
+  insert<T extends TableName>(table: T, row: Partial<Tables[T]>): Promise<Tables[T]>
   update<T extends TableName>(table: T, id: string, patch: Partial<Tables[T]>): Promise<void>
   remove<T extends TableName>(table: T, id: string): Promise<void>
   removeWhere<T extends TableName>(table: T, field: keyof Tables[T], value: unknown): Promise<void>

@@ -64,11 +64,11 @@ export function useTable<T extends TableName>(table: T) {
   }, [backend, table, reload])
 
   const api = useMemo(() => ({
-    insert: (row: Partial<Tables[T]>) => backend.insert(table, row).then(reload),
+    insert: (row: Partial<Tables[T]>) => backend.insert(table, row).then((r) => { reload(); return r }),
     update: (id: string, patch: Partial<Tables[T]>) => backend.update(table, id, patch).then(reload),
     remove: (id: string) => backend.remove(table, id).then(reload),
     removeWhere: (field: keyof Tables[T], value: unknown) => backend.removeWhere(table, field, value).then(reload),
   }), [backend, table, reload])
 
-  return { rows, loading, error, ...api }
+  return { rows, loading, error, reload, ...api }
 }

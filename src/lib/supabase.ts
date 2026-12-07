@@ -26,8 +26,9 @@ export function createSupabaseBackend(sb: SupabaseClient): Backend {
       return (data ?? []) as never
     },
     async insert(table, row) {
-      const { error } = await sb.from(table).insert(row as never)
+      const { data, error } = await sb.from(table).insert(row as never).select().single()
       fail(error)
+      return data as never
     },
     async update(table, id, patch) {
       const { error } = await sb.from(table).update(patch as never).eq('id', id)

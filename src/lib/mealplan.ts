@@ -54,23 +54,37 @@ function fromBase(amount: number, unit: Base): string | null {
   return formatQty(amount, unit as Unit)
 }
 
-/** Zutaten mehrerer Gerichte zu einer Einkaufsliste zusammenfassen, gleiche Zutaten addiert */
-export function mergeIngredients(recipes: Pick<Recipe, 'title' | 'ingredients'>[]): MergedIngredient[] {
-  const map = new Map<string, { name: string; parts: Map<Base, number>; recipes: Set<string>; staple: boolean }>()
+/** Nach dem Hochrechnen: Stückzahlen auf ganze aufrunden, Gramm/ml auf 10 */
+function roundScaled(amount: number, unit: Base): number {
+  if (unit === 'g' || unit === 'ml') return Math.ceil(amount / 10 - 1e-9) * 10
+  return Math.max(1, Math.ceil(amount - 0.15)) // 2,1 Zwiebeln → 2, 2,5 → 3
+}
+
+/** Faktor, um ein Rezept auf eure Portionen hochzurechnen (ohne Portionsangabe: 1) */
+export function portionFactor(r: Pick<Recipe, 'servings'>, portions?: number | null): number {
+  return portions && r.servings && r.servings > 0 ? portions / r.servings : 1
+}
+
+/** Zutaten mehrerer Gerichte zu einer Einkaufsliste zusammenfassen, gleiche Zutaten addiert.
+ *  Mit portions werden die Mengen auf eure Portionen umgerechnet (z. B. 2,5 für 2 Erw. + Kind). */
+export function mergeIngredients(recipes: Pick<Recipe, 'title' | 'ingredients' | 'servings'>[], opts: { portions?: number | null } = {}): MergedIngredient[] {
+  const map = new Map<string, { name: string; parts: Map<Base, number>; recipes: Set<string>; staple: boolean; scaled: boolean }>()
   for (const r of recipes) {
+    const factor = portionFactor(r, opts.portions)
     for (const line of (r.ingredients ?? '').split('\n').map((l) => l.trim()).filter(Boolean)) {
       const it = ingredientToItem(line)
       const name = it.name.replace(/^[-•*]\s*/, '')
       if (!name) continue
       const key = ingredientKey(name)
-      const e = map.get(key) ?? { name, parts: new Map(), recipes: new Set(), staple: true }
+      const e = map.get(key) ?? { name, parts: new Map(), recipes: new Set(), staple: true, scaled: false }
       e.recipes.add(r.title)
       // Staple nur, wenn jede Nennung nach Vorrat aussieht
       e.staple = e.staple && (STAPLE.test(name.trim()) || SPOON.test(line))
       const q = parseQty(it.quantity)
       if (it.quantity && q.amount != null) {
-        const [a, u] = toBase(q.amount, q.unit)
+        const [a, u] = toBase(q.amount * factor, q.unit)
         e.parts.set(u, (e.parts.get(u) ?? 0) + a)
+        if (factor !== 1) e.scaled = true
       }
       map.set(key, e)
     }
@@ -78,7 +92,7 @@ export function mergeIngredients(recipes: Pick<Recipe, 'title' | 'ingredients'>[
   return [...map.entries()].map(([key, e]) => ({
     key,
     name: e.name.charAt(0).toUpperCase() + e.name.slice(1),
-    quantity: [...e.parts.entries()].map(([u, a]) => fromBase(a, u)).filter(Boolean).join(' + ') || null,
+    quantity: [...e.parts.entries()].map(([u, a]) => fromBase(e.scaled ? roundScaled(a, u) : a, u)).filter(Boolean).join(' + ') || null,
     category: guessCategory(e.name),
     recipes: [...e.recipes],
     staple: e.staple,
@@ -99,12 +113,12 @@ export function addQuantities(a: string | null | undefined, b: string | null | u
 }
 
 /** Plan für die Einkaufsliste: was neu angelegt, was bei bestehenden Einträgen ergänzt wird */
-export function planShopping(items: MergedIngredient[], existing: ShoppingItem[]) {
+export function planShopping(items: MergedIngredient[], existing: ShoppingItem[], store: ShoppingItem['store'] = null) {
   const inserts: Partial<ShoppingItem>[] = []
   const updates: { id: string; patch: Partial<ShoppingItem> }[] = []
   for (const it of items) {
     const ex = existing.find((s) => ingredientKey(s.name) === it.key)
-    if (!ex) inserts.push({ name: it.name, quantity: it.quantity, category: it.category, checked: false })
+    if (!ex) inserts.push({ name: it.name, quantity: it.quantity, category: it.category, checked: false, store })
     else if (ex.checked) updates.push({ id: ex.id, patch: { checked: false, quantity: it.quantity } })
     else updates.push({ id: ex.id, patch: { quantity: addQuantities(ex.quantity, it.quantity) } })
   }

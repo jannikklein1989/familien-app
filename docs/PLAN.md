@@ -1,5 +1,7 @@
 # Familien-App – Plan v1
 
+> **Neuausrichtung 07.12.2026:** Kern sind nur noch Essen (Wochenplan + Kalorien), Einkauf (Rewe/Aldi), To-dos und Sprache. Kalender, Ärzte, Geburtstage, Geschenkideen, Notfallkontakte und Finanzen sind raus. Verträge kommen später per Foto mit Push-Erinnerung (Etappe 3). Der Plan unten ist der alte Stand.
+
 > Stand: 23.11.2026 · Status: **Entwurf, wartet auf Freigabe** · noch kein App-Code
 
 ## TL;DR
