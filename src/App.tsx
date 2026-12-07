@@ -56,6 +56,7 @@ function AuthGate() {
   // true, wenn jemand über den Link aus "Passwort vergessen" kommt
   const [recovery, setRecovery] = useState(false)
   const [profile, setProfile] = useState<(Profile & { household_id: string | null }) | null | undefined>(undefined)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   useEffect(() => {
     supabase!.auth.getSession().then(({ data }) => setSession(data.session))
@@ -69,13 +70,27 @@ function AuthGate() {
   const loadProfile = () => {
     if (!session) return
     supabase!.from('profiles').select('id, display_name, color, household_id').eq('id', session.user.id).maybeSingle()
-      .then(({ data }) => setProfile(data))
+      .then(({ data, error }) => {
+        // Bei einem Fehler nicht ins Einrichten springen, sonst entsteht bei jedem Tipp ein neuer Haushalt
+        if (error) { setLoadError(error.message); return }
+        setLoadError(null)
+        setProfile(data)
+      })
   }
   useEffect(loadProfile, [session])
 
   if (session === undefined) return null
   if (!session) return <Login />
   if (recovery) return <NewPassword onDone={() => setRecovery(false)} />
+  if (loadError) return (
+    <div className="min-h-dvh grid place-items-center p-6 text-center">
+      <div>
+        <p className="text-[17px] font-semibold m-0">Daten konnten nicht geladen werden</p>
+        <p className="text-muted text-[14px] mt-2 mb-4">{loadError}</p>
+        <button type="button" onClick={loadProfile} className="min-h-11 px-5 rounded-[12px] bg-green text-white">Nochmal versuchen</button>
+      </div>
+    </div>
+  )
   if (profile === undefined) return null
   if (!profile?.household_id) return <Onboarding onDone={loadProfile} defaultName={session.user.user_metadata?.full_name?.split(' ')[0] ?? ''} />
   return <AppProvider me={profile}><Shell /></AppProvider>
