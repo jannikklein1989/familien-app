@@ -3,7 +3,7 @@ import { useApp } from '../lib/app'
 import { Icon, type IconName } from './Icon'
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={`bg-card border border-line rounded-[18px] ${className}`}>{children}</div>
+  return <div className={`bg-card border border-line/60 rounded-[24px] ${className}`}>{children}</div>
 }
 
 const CHIP: Record<string, string> = {
@@ -13,7 +13,7 @@ const CHIP: Record<string, string> = {
   violet: 'bg-[#8E6BFF] text-white',
   pink: 'bg-[#D1347A] text-white',
   blue: 'bg-jannik text-white',
-  coral: 'bg-[#FF6B4A] text-[#2A0E06]',
+  coral: 'bg-coral text-coral-ink',
 }
 export type ChipColor = keyof typeof CHIP
 
@@ -38,7 +38,7 @@ export function PageHeader({ eyebrow, title, right }: { eyebrow?: string; title:
     <div className="flex items-end justify-between gap-3 pt-6">
       <div>
         {eyebrow && <div className="label !text-green flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-green inline-block" />{eyebrow}</div>}
-        <h1 className="m-0 mt-2 text-[32px] leading-[1.05] font-semibold tracking-[-1px]">{title}</h1>
+        <h1 className="m-0 mt-2 text-[36px] leading-[1.02] font-bold tracking-[-1.4px]">{title}</h1>
       </div>
       {right}
     </div>
