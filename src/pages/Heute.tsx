@@ -1,10 +1,12 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useApp, useTable } from '../lib/app'
-import { addDays, daysBetween, iso, longDate, parse, relDay, today } from '../lib/dates'
-import { newEventUrl, onDay, useCalendar } from '../lib/calendar'
-import { EventRow } from '../components/CalendarList'
+import { longDate, today } from '../lib/dates'
+import { kcalLabel, macroLabel } from '../lib/nutrition'
+import { useTodaysMeal } from '../lib/useTodaysMeal'
+import { STORES } from '../lib/types'
 import { Icon } from '../components/Icon'
-import { Card, IconChip, PersonTag } from '../components/ui'
+import { Card, IconChip } from '../components/ui'
 import { TodoRow } from './Todos'
 
 function greeting() {
@@ -14,28 +16,29 @@ function greeting() {
   return 'Guten Abend'
 }
 
+/** Foto-URL für das heutige Gericht */
+function usePhoto(ref: string | null | undefined) {
+  const { backend } = useApp()
+  const [urls, setUrls] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (ref) backend.photoUrls([ref]).then(setUrls).catch(() => {})
+  }, [backend, ref])
+  return ref ? urls[ref] : undefined
+}
+
 export default function Heute() {
   const { me } = useApp()
   const todos = useTable('todos')
   const shop = useTable('shopping_items')
-  const recipes = useTable('recipes')
-  const t = today()
+  const meal = useTodaysMeal()
+  const photo = usePhoto(meal?.recipe.photo_path)
 
-  const open = todos.rows.filter((x) => !x.done_at)
-  const dueNow = open
-    .filter((x) => x.due_date && parse(x.due_date) <= t)
-    .filter((x) => x.assignee_id === me.id || x.assignee_id === null)
-    .sort((a, b) => (a.due_date ?? '').localeCompare(b.due_date ?? ''))
-  const othersDue = open.filter((x) => x.due_date && parse(x.due_date) <= t && x.assignee_id && x.assignee_id !== me.id).length
-
-  const cal = useCalendar(7)
-  const todayEvents = onDay(cal.events, iso(t))
-  const tomorrowEvents = onDay(cal.events, iso(addDays(t, 1)))
-
+  const open = todos.rows.filter((x) => !x.done_at).sort((a, b) => b.created_at.localeCompare(a.created_at))
   const shopOpen = shop.rows.filter((s) => !s.checked)
-  const wish = recipes.rows.filter((r) => r.is_wish).at(-1)
+  const perStore = STORES.map((st) => ({ st, n: shopOpen.filter((s) => s.store === st).length }))
+  const anyStore = shopOpen.filter((s) => !s.store).length
 
-  const sub = dueNow.length === 0 ? 'Nichts fällig. Stark.' : dueNow.length === 1 ? '1 Sache offen heute. Machbar.' : `${dueNow.length} Sachen offen heute. Machbar.`
+  const sub = open.length === 0 ? 'Keine offenen To-dos. Stark.' : open.length === 1 ? '1 To-do offen. Machbar.' : `${open.length} To-dos offen. Machbar.`
 
   return (
     <div>
@@ -50,93 +53,72 @@ export default function Heute() {
         </Link>
       </div>
 
-      <div className="mt-6 label !text-green flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-green inline-block" />{longDate(t)}</div>
+      <div className="mt-6 label !text-green flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-green inline-block" />{longDate(today())}</div>
       <h1 className="m-0 mt-2 text-[34px] leading-[1.05] font-semibold tracking-[-1px]">{greeting()}, {me.display_name}.</h1>
       <p className="m-0 mt-1.5 text-[15px] text-muted">{sub}</p>
 
-      <Card className="mt-5 px-3.5 pt-3.5 pb-1">
-        <div className="flex justify-between items-center">
-          <span className="label flex items-center gap-1.5"><Icon name="calendar" size={14} /> Termine heute</span>
-          <div className="flex items-center gap-3">
-            {!!cal.feeds?.length && <a href={newEventUrl()} target="_blank" rel="noreferrer" className="text-[13px] text-green font-semibold no-underline">+ Termin</a>}
-            <Link to="/kalender" className="text-[13px] text-ink no-underline">Alle →</Link>
-          </div>
-        </div>
-        {cal.feeds && cal.feeds.length === 0 ? (
-          <Link to="/kalender" className="my-3 min-h-12 rounded-[12px] border border-dashed border-line flex items-center justify-center gap-2 text-[14px] text-ink no-underline">
-            <Icon name="calendar" size={18} /> Google Kalender verbinden
-          </Link>
-        ) : cal.error && !cal.events.length ? (
-          <p className="my-3 text-[13px] text-alert">{cal.error}</p>
-        ) : todayEvents.length ? (
-          <div className="mt-1">{todayEvents.map((e) => <EventRow key={e.id} e={e} />)}</div>
-        ) : (
-          <div className="py-4 text-[14px] text-muted">{cal.loading ? 'Lade …' : 'Heute keine Termine.'}</div>
-        )}
-        {tomorrowEvents.length > 0 && (
-          <p className="m-0 mb-2.5 text-[13px] text-muted truncate">Morgen: {tomorrowEvents.slice(0, 3).map((e) => e.title).join(', ')}{tomorrowEvents.length > 3 ? ' …' : ''}</p>
-        )}
-      </Card>
+      {/* Heute gibt's */}
+      <Link to="/essen" className="no-underline text-ink block mt-5">
+        <Card className="overflow-hidden">
+          {meal ? (
+            <div className="flex items-stretch">
+              {photo
+                ? <img src={photo} alt="" className="w-[104px] object-cover bg-line shrink-0" />
+                : <div className="w-[104px] shrink-0 bg-[#EEE8FF] text-[#8E6BFF] flex items-center justify-center"><Icon name="bowl" size={34} /></div>}
+              <div className="flex-1 min-w-0 p-3.5">
+                <div className="label !text-[10px]">Heute gibt's</div>
+                <div className="mt-1 text-[20px] font-semibold leading-tight line-clamp-2">{meal.recipe.title}</div>
+                {kcalLabel(meal.recipe)
+                  ? <div className="mt-1.5 flex items-center gap-1.5 text-[13px]"><Icon name="flame" size={15} className="text-[#FF6B4A]" /><span className="font-mono font-bold">{kcalLabel(meal.recipe)}</span><span className="text-muted">/ Portion</span></div>
+                  : <div className="mt-1.5 text-[13px] text-muted">kcal noch offen</div>}
+                {macroLabel(meal.recipe) && <div className="text-[12px] text-muted truncate">{macroLabel(meal.recipe)}</div>}
+                {meal.more > 0 && <div className="text-[12px] text-muted">+ {meal.more} weiteres</div>}
+              </div>
+            </div>
+          ) : (
+            <div className="p-3.5 flex items-center gap-3">
+              <IconChip name="bowl" color="violet" size={40} />
+              <div className="flex-1">
+                <div className="text-[16px] font-semibold">Heute ist noch nichts geplant</div>
+                <div className="text-[13px] text-muted">Zum Wochenplan, Claude füllt auf Wunsch auf.</div>
+              </div>
+              <Icon name="chevron" size={18} className="text-muted" />
+            </div>
+          )}
+        </Card>
+      </Link>
 
       <Card className="mt-3 px-3.5 pt-3.5 pb-1">
         <div className="flex justify-between items-center">
-          <span className="label">Heute fällig</span>
+          <span className="label">Offene To-dos</span>
           <Link to="/todos" className="text-[13px] text-ink no-underline">Alle →</Link>
         </div>
-        {dueNow.length === 0 ? (
+        {open.length === 0 ? (
           <div className="py-6 text-center">
             <div className="label">Inbox zero</div>
-            <div className="mt-1.5 text-muted">Nichts offen für dich.</div>
+            <div className="mt-1.5 text-muted">Nichts offen.</div>
           </div>
         ) : (
-          <div className="mt-1">{dueNow.map((x) => <TodoRow key={x.id} todo={x} api={todos} compact />)}</div>
+          <div className="mt-1">{open.slice(0, 5).map((x) => <TodoRow key={x.id} todo={x} api={todos} />)}</div>
         )}
+        {open.length > 5 && <p className="m-0 mb-2.5 text-[13px] text-muted">und {open.length - 5} weitere</p>}
       </Card>
-      {othersDue > 0 && (
-        <p className="mt-3 text-[13px] text-muted flex items-center gap-1.5"><Icon name="users" size={16} /> Bei der anderen Person {othersDue === 1 ? 'ist 1 To-do' : `sind ${othersDue} To-dos`} fällig.</p>
-      )}
-      <div className="mt-3 grid grid-cols-2 gap-3">
-        <Link to="/essen" className="no-underline text-ink">
-          <Card className="p-3.5 flex flex-col gap-2.5 h-full">
-            <div className="flex items-center gap-2"><IconChip name="bowl" color="violet" /><span className="label !text-[10px]">Essenswunsch</span></div>
-            <span className="text-[19px] font-semibold leading-tight truncate">{wish?.title ?? 'Noch nichts'}</span>
-            <WishBy id={wish?.wished_by ?? null} has={!!wish} />
-          </Card>
-        </Link>
-        <Link to="/einkauf" className="no-underline text-ink">
-          <Card className="p-3.5 flex flex-col gap-2.5 h-full">
-            <div className="flex items-center gap-2"><IconChip name="cart" color="yellow" /><span className="label !text-[10px]">Einkauf</span></div>
-            <span className="font-mono text-[22px] font-bold">{shopOpen.length} Artikel</span>
-            <span className="text-[13px] text-muted truncate">{shopOpen.slice(0, 3).map((s) => s.name).join(', ') || 'Liste ist leer'}</span>
-          </Card>
-        </Link>
-      </div>
-      <Upcoming todos={open.filter((x) => x.due_date && parse(x.due_date) > t && daysBetween(t, parse(x.due_date)) <= 7)} />
-    </div>
-  )
-}
 
-function WishBy({ id, has }: { id: string | null; has: boolean }) {
-  const { person } = useApp()
-  if (!has) return <span className="text-[13px] text-muted">Trag was ein</span>
-  return <span className="text-[13px] text-muted">von {person(id)?.display_name ?? 'euch'}</span>
-}
-
-function Upcoming({ todos }: { todos: { id: string; title: string; due_date: string | null; assignee_id: string | null }[] }) {
-  if (!todos.length) return null
-  return (
-    <div className="mt-5">
-      <div className="label mb-2">Diese Woche</div>
-      <div className="flex flex-col gap-2">
-        {todos.slice(0, 4).map((x) => (
-          <div key={x.id} className="flex items-center gap-3 bg-card border border-line rounded-[14px] px-3.5 min-h-12">
-            <Icon name="calendar" size={18} className="text-green" />
-            <span className="flex-1 text-[15px] truncate">{x.title}</span>
-            <span className="text-[13px] text-muted">{relDay(x.due_date!)}</span>
-            <PersonTag id={x.assignee_id} />
+      <Link to="/einkauf" className="no-underline text-ink block mt-3">
+        <Card className="p-3.5 flex items-center gap-3">
+          <IconChip name="cart" color="yellow" size={40} />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-[20px] font-bold">{shopOpen.length}</span>
+              <span className="text-[15px] font-semibold">{shopOpen.length === 1 ? 'Artikel' : 'Artikel'} auf der Liste</span>
+            </div>
+            <div className="text-[13px] text-muted truncate">
+              {shopOpen.length === 0 ? 'Liste ist leer' : [...perStore.filter((x) => x.n).map((x) => `${x.st} ${x.n}`), anyStore ? `egal ${anyStore}` : ''].filter(Boolean).join(' · ')}
+            </div>
           </div>
-        ))}
-      </div>
+          <Icon name="chevron" size={18} className="text-muted" />
+        </Card>
+      </Link>
     </div>
   )
 }

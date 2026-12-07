@@ -32,6 +32,46 @@ export interface ShoppingItem {
   category: string
   checked: boolean
   source_recipe_id?: string | null
+  store?: Store | null // null = egal
+  created_at: string
+}
+
+export const STORES = ['Rewe', 'Aldi'] as const
+export type Store = (typeof STORES)[number]
+
+/** Werte pro Portion */
+export interface Nutrition {
+  kcal: number | null
+  protein: number | null
+  carbs: number | null
+  fat: number | null
+}
+
+/** Gescannte Zutat eines Gerichts (Schnappschuss der Produktwerte) */
+export interface NutritionItem {
+  barcode: string | null
+  name: string
+  grams: number
+  kcal_100: number | null
+  protein_100: number | null
+  carbs_100: number | null
+  fat_100: number | null
+}
+
+export interface Product {
+  id: string
+  barcode: string | null
+  name: string
+  brand?: string | null
+  kcal_100: number | null
+  protein_100: number | null
+  carbs_100: number | null
+  fat_100: number | null
+  unit: 'g' | 'ml'
+  package_size?: number | null
+  store?: Store | null
+  category?: string | null
+  source: 'off' | 'manual'
   created_at: string
 }
 
@@ -73,6 +113,12 @@ export interface Recipe {
   notes?: string | null
   photo_path?: string | null // Storage-Pfad (Supabase) bzw. Data-URL (Demo)
   last_cooked_at?: string | null
+  kcal?: number | null
+  protein?: number | null
+  carbs?: number | null
+  fat?: number | null
+  nutrition_source?: 'ai' | 'scan' | 'manual' | null
+  nutrition_items?: NutritionItem[]
   created_at: string
 }
 
@@ -81,6 +127,7 @@ export interface MealPlanEntry {
   day: string // YYYY-MM-DD
   recipe_id: string
   on_list: boolean
+  source?: 'manual' | 'ai'
   created_at: string
 }
 
@@ -90,5 +137,6 @@ export interface Tables {
   contracts: Contract
   recipes: Recipe
   meal_plan: MealPlanEntry
+  products: Product
 }
 export type TableName = keyof Tables
