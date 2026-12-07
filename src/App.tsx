@@ -13,7 +13,7 @@ import Einkauf from './pages/Einkauf'
 import Essen from './pages/Essen'
 import Mehr from './pages/Mehr'
 import Vertraege from './pages/Vertraege'
-import { Login, Onboarding } from './pages/Auth'
+import { Login, NewPassword, Onboarding } from './pages/Auth'
 
 // In der Vorschau (eingebettet) ohne URL-Hash navigieren
 const Router = import.meta.env.VITE_PREVIEW === '1' ? MemoryRouter : HashRouter
@@ -53,11 +53,16 @@ export default function App() {
 
 function AuthGate() {
   const [session, setSession] = useState<Session | null | undefined>(undefined)
+  // true, wenn jemand über den Link aus "Passwort vergessen" kommt
+  const [recovery, setRecovery] = useState(false)
   const [profile, setProfile] = useState<(Profile & { household_id: string | null }) | null | undefined>(undefined)
 
   useEffect(() => {
     supabase!.auth.getSession().then(({ data }) => setSession(data.session))
-    const { data } = supabase!.auth.onAuthStateChange((_e, s) => setSession(s))
+    const { data } = supabase!.auth.onAuthStateChange((e, s) => {
+      setSession(s)
+      if (e === 'PASSWORD_RECOVERY') setRecovery(true)
+    })
     return () => data.subscription.unsubscribe()
   }, [])
 
@@ -70,6 +75,7 @@ function AuthGate() {
 
   if (session === undefined) return null
   if (!session) return <Login />
+  if (recovery) return <NewPassword onDone={() => setRecovery(false)} />
   if (profile === undefined) return null
   if (!profile?.household_id) return <Onboarding onDone={loadProfile} defaultName={session.user.user_metadata?.full_name?.split(' ')[0] ?? ''} />
   return <AppProvider me={profile}><Shell /></AppProvider>
