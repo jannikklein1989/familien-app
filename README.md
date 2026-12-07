@@ -18,7 +18,7 @@ Ohne `.env` läuft die App im **Demo-Modus**: Daten liegen nur im Browser (local
 
 1. Projekt auf supabase.com anlegen, Region **Frankfurt (eu-central-1)**.
 2. SQL-Editor: `supabase/migrations/0001_init.sql` ausführen.
-3. Auth → Providers: E-Mail (Magic Link) an, optional Google.
+3. Auth → Sign In / Providers: **Email** an (Login per E-Mail + Passwort). "Confirm email" kann aus bleiben, wenn ihr nur zu zweit seid. Google wird nicht gebraucht.
 4. Auth → URL Configuration: Site-URL und Redirect-URL der gehosteten App eintragen.
 5. `.env.example` nach `.env` kopieren und URL + anon key eintragen.
 
