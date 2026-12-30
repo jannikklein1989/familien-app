@@ -21,7 +21,7 @@ function useUndo() {
     timer.current = window.setTimeout(() => setUndo(null), 6000)
   }
   const bar = undo && (
-    <div role="status" className="fixed inset-x-0 bottom-[92px] z-40 px-4 flex justify-center pointer-events-none">
+    <div role="status" className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+96px)] z-40 px-4 flex justify-center pointer-events-none">
       <div className="pointer-events-auto max-w-[480px] w-full flex items-center gap-3 rounded-[14px] bg-ink text-white px-4 min-h-12 shadow-lg">
         <span className="flex-1 text-[14px] truncate">{undo.text}</span>
         <button onClick={() => { undo.run(); setUndo(null) }} className="min-h-10 px-2 bg-transparent border-0 text-lime font-semibold flex items-center gap-1.5"><Icon name="undo" size={16} /> Rückgängig</button>

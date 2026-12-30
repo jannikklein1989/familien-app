@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { Icon } from '../components/Icon'
+import { Logo } from '../components/Logo'
 import { Field, PrimaryButton, inputCls } from '../components/ui'
 
 function Frame({ children }: { children: React.ReactNode }) {
   return (
     <main className="max-w-[440px] mx-auto px-6 pt-16 pb-10">
-      <div className="w-14 h-14 rounded-[16px] bg-green text-lime flex items-center justify-center"><Icon name="check" size={30} stroke={2.4} /></div>
+      <Logo size={60} />
       {children}
     </main>
   )
@@ -62,7 +62,7 @@ export function Login() {
 
   return (
     <Frame>
-      <h1 className="mt-6 mb-1 text-[34px] font-semibold tracking-[-1px]">KK Home</h1>
+      <h1 className="mt-6 mb-1 text-[38px] leading-none font-bold tracking-[-1.6px]">Kleinekathöfer</h1>
       <p className="m-0 text-muted">Euer Alltag an einem Ort.</p>
       <div className="label mt-8 mb-3">{title}</div>
       <form className="flex flex-col gap-3" onSubmit={submit}>
@@ -99,7 +99,7 @@ export function NewPassword({ onDone }: { onDone: () => void }) {
   return (
     <Frame>
       <h1 className="mt-6 mb-1 text-[30px] font-semibold tracking-[-1px]">Neues Passwort</h1>
-      <p className="m-0 text-muted">Leg ein neues Passwort für KK Home fest.</p>
+      <p className="m-0 text-muted">Leg ein neues Passwort für Kleinekathöfer fest.</p>
       <form className="mt-6 flex flex-col gap-3" onSubmit={async (e) => {
         e.preventDefault()
         if (password !== repeat) { setErr('Die beiden Passwörter sind nicht gleich.'); return }

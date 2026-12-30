@@ -1,4 +1,4 @@
-# KK Home
+# Kleinekathöfer
 
 Familien-Organisations-App (PWA) für Jannik und Irene: To-dos, Einkauf, Essen, Verträge & Fixkosten.
 Plan und Entscheidungen: [`docs/PLAN.md`](docs/PLAN.md).
